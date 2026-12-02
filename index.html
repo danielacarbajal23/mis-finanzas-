@@ -42,7 +42,7 @@ a{color:var(--navy);text-decoration:none}
 .tile{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;display:flex;flex-direction:column;gap:10px;color:var(--ink)}
 .tile .ic{color:var(--navy)}
 .t4{display:grid;grid-template-columns:1.6fr 1fr 1fr 1fr;gap:6px;padding:7px 0;font-size:13.5px;align-items:start}.t4>span:not(:first-child){text-align:right}.t4.hd{font-size:12px;color:#5B6472;font-weight:600;border-bottom:1px solid var(--soft)}.t4.sub{padding-left:10px;font-size:12.5px;color:#3A414D}.t4.tot{border-top:2px solid var(--ink);margin-top:4px}.t4d summary{list-style:none;cursor:pointer;border-bottom:1px solid var(--soft)}.t4d summary::-webkit-details-marker{display:none}.t4d[open]{background:var(--soft);border-radius:8px}.orange-t{color:#B45309}
-.pad{padding:0 6px}.planbox{display:flex;flex-direction:column;gap:6px;margin:6px 0}.tasa3{border-top:1px solid var(--soft);padding-top:6px}details.comp{background:var(--soft);border-radius:10px;padding:10px}details.comp summary{font-weight:600;cursor:pointer}.li.col .r .small{display:block}.li.col>div.row{flex-direction:row}.li.col>div.row>div:first-child{display:flex;flex-direction:column;gap:2px;min-width:0}
+.pad{padding:0 6px}.t4.grph{font-weight:700;font-size:12px;color:var(--muted);text-transform:uppercase;padding-top:10px}.planbox{display:flex;flex-direction:column;gap:6px;margin:6px 0}.tasa3{border-top:1px solid var(--soft);padding-top:6px}details.comp{background:var(--soft);border-radius:10px;padding:10px}details.comp summary{font-weight:600;cursor:pointer}.li.col .r .small{display:block}.li.col>div.row{flex-direction:row}.li.col>div.row>div:first-child{display:flex;flex-direction:column;gap:2px;min-width:0}
 .mini{background:var(--soft);border-radius:10px;padding:10px;display:flex;flex-direction:column;gap:2px}.mini b{font-size:15px}
 .warnbg{background:#FDF1E6}.okbg{background:#E7F1EB}
 .sechead{display:flex;justify-content:space-between;align-items:baseline;padding:4px 2px 0}
@@ -284,28 +284,39 @@ var L = (function () {
   // Plan con dinero real. Cuota = lo que falta / meses que quedan (desde que inicia el plan).
   // Si metes de más, se adelanta (cubre los meses que siguen). Si metes de menos, lo que faltó
   // se reparte entre los meses que quedan hasta la fecha. Los meses son los del calendario en que metes.
+  // Plan por mensualidades (FIFO): cada peso que metes cubre la mensualidad más vieja que falte,
+  // sin importar el día en que lo metiste. La mensualidad de un mes vence al terminar ese mes;
+  // si no se completó, lo que faltó se reparte entre los meses que quedan (la fecha no cambia).
   function planReal(c, total, contrib, desde, metaKey) {
-    var cur = c.cur, start = desde && mdiff(desde, cur) >= 0 ? desde : cur, R = total, credit = 0;
-    Object.keys(contrib).forEach(function (k) { if (mdiff(k, start) > 0) R -= contrib[k]; });
-    var n = metaKey ? Math.max(1, mdiff(start, metaKey) + 1) : 0, Q = n ? Math.max(0, R) / n : 0;
-    for (var m = start; mdiff(m, cur) > 0; m = addM(m, 1)) {
-      var p = contrib[m] || 0; R -= p;
-      if (!n) continue;
-      credit += p - Q;
-      if (credit < -EPS) { var left = mdiff(m, metaKey); Q = left >= 1 ? Math.max(0, R) / left : Math.max(0, R); credit = 0; }
+    var cur = c.cur, ks = Object.keys(contrib).sort(), first = ks.length ? ks[0] : cur;
+    var start = desde || cur, R = total, credit = 0, hist = {};
+    var n = metaKey ? Math.max(1, mdiff(start, metaKey) + 1) : 0, Q = n ? total / n : 0;
+    var m0 = mdiff(first, start) > 0 ? first : start;
+    for (var m = m0; mdiff(m, cur) > 0; m = addM(m, 1)) {
+      var p = contrib[m] || 0; R -= p; credit += p;
+      if (!n || mdiff(start, m) < 0) continue; // antes de la primera mensualidad: se guarda como adelanto
+      var toca = Math.min(Q, Math.max(0, R + credit));
+      if (credit + EPS >= toca) { hist[m] = { toca: toca, cubierto: toca }; credit -= toca; }
+      else { hist[m] = { toca: toca, cubierto: Math.max(0, credit) }; credit = 0; var left = mdiff(m, metaKey); Q = left >= 1 ? Math.max(0, R) / left : Math.max(0, R); }
     }
     var paid = contrib[cur] || 0, quedan = metaKey ? mdiff(cur, metaKey) + 1 : 0;
-    if (metaKey && quedan < 1) { Q = Math.max(0, R); credit = 0; }
-    R = Math.max(0, R);
-    var cuota = metaKey ? Math.min(R, Math.max(0, Q - credit)) : 0;
-    var falta = Math.max(0, cuota - paid);
-    var extra = credit + paid - Q, cubiertos = (metaKey && Q > EPS && extra > -EPS) ? Math.floor(extra / Q + 1e-6) : 0;
-    // proyección de los meses que siguen (supone que completas lo de este mes)
-    var proy = {}, rem = Math.max(0, R - Math.max(paid, cuota)), carry = Math.max(0, credit + Math.max(paid, cuota) - Q);
-    if (metaKey) for (var f = addM(cur, 1); mdiff(f, metaKey) >= 0 && rem > EPS; f = addM(f, 1)) { var amt = Math.min(rem, Math.max(0, Q - carry)); carry = Math.max(0, carry - Q); rem -= amt; if (amt > EPS) proy[f] = amt; }
-    if (metaKey && rem > EPS && quedan < 1) proy[addM(cur, 1)] = rem;
-    return { cuotaBase: Q, cuota: cuota, metiste: paid, falta: falta, restante: Math.max(0, R - paid), mesesQuedan: Math.max(quedan, 0), cubiertoHasta: cubiertos > 0 ? addM(cur, cubiertos) : null, cubierto: metaKey && paid + EPS >= cuota && cuota <= EPS && R > EPS, proy: proy, inicio: start };
+    var vencida = metaKey && quedan < 1;
+    if (vencida) Q = Math.max(0, R);
+    var enPlan = n && mdiff(start, cur) >= 0;
+    var tocaMes = enPlan ? Math.min(Q, Math.max(0, R + credit)) : 0;
+    var cuota = enPlan ? Math.max(0, tocaMes - credit) : 0;
+    R -= paid; credit += paid; R = Math.max(0, R);
+    var cubiertoMes = Math.min(tocaMes, credit), falta = Math.max(0, tocaMes - credit), extra = Math.max(0, credit - tocaMes);
+    var proy = {}, cubre = {}, rem = R + Math.max(0, falta), carry = extra, cubiertos = 0, f;
+    if (n) for (f = addM(cur, 1); (mdiff(f, metaKey) >= 0 || (vencida && f === addM(cur, 1))) && rem > EPS; f = addM(f, 1)) {
+      var t = mdiff(start, f) >= 0 ? Math.min(Q, rem + carry) : 0; if (t <= EPS) continue;
+      var cb = Math.min(t, carry); carry -= cb; cubre[f] = cb; if (t - cb > EPS) proy[f] = t - cb; rem -= (t - cb);
+      if (cb + EPS >= t && cubiertos === mdiff(addM(cur, 1), f)) cubiertos++;
+    }
+    return { cuotaBase: Q, toca: tocaMes, cuota: cuota, metiste: paid, cubierto: cubiertoMes, falta: falta, restante: R, mesesQuedan: Math.max(quedan, 0), cubiertoHasta: cubiertos > 0 && falta <= EPS ? addM(cur, cubiertos) : null, cubre: cubre, proy: proy, hist: hist, inicio: start, vencida: vencida };
   }
+  function sigMes(c, p) { var k = addM(c.cur, 1), cb = p.cubre[k] || 0, pr = p.proy[k] || 0; return cb + pr > EPS ? { key: k, toca: cb + pr, cubierto: cb, falta: pr } : null; }
+  function shiftPlan(c) { return c.S.config.ingresoPagaMesSiguiente ? 1 : 0; }
   function mapAdd(o, k, v) { o[k] = (o[k] || 0) + v; }
   function deuda(c, id) { for (var i = 0; i < c.S.deudas.length; i++) if (c.S.deudas[i].id === id) return c.S.deudas[i]; return null; }
   function cajitaDeDeuda(c, id) { for (var i = 0; i < c.S.cajitas.length; i++) { var x = c.S.cajitas[i]; if (x.tipo === 'deuda' && x.ref === id && !x.archivada) return x; } return null; }
@@ -330,9 +341,10 @@ var L = (function () {
     var cj = cajitaDeDeuda(c, d.id), apartado = 0;
     if (cj) { var cc = {}; apartado = aportesCajita(c, cj, cc).saldo; Object.keys(cc).forEach(function (k) { mapAdd(contrib, k, cc[k]); mapAdd(mio, k, cc[k]); }); }
     var falta = Math.max(0, d.total - abonado);
-    var desde = d.planDesde || Object.keys(contrib).filter(function (k) { return Math.abs(contrib[k]) > EPS; }).sort()[0];
+    var f0 = Object.keys(contrib).filter(function (k) { return Math.abs(contrib[k]) > EPS; }).sort()[0];
+    var desde = d.planDesde || addM(f0 || c.cur, shiftPlan(c));
     var p = planReal(c, +d.total, contrib, desde, d.fechaMeta ? d.fechaMeta.slice(0, 7) : null);
-    var r = { abonado: abonado, falta: falta, apartado: apartado, cajita: cj, porPagar: Math.max(0, falta - apartado), plan: p, mesesQuedan: p.mesesQuedan, mensual: p.cuota, esteMes: p.metiste, faltaEsteMes: Math.min(p.falta, Math.max(0, falta - apartado)), mio: mio, abonos: ab, pct: d.total ? abonado / d.total : 0 };
+    var r = { abonado: abonado, falta: falta, apartado: apartado, cajita: cj, porPagar: Math.max(0, falta - apartado), plan: p, mesesQuedan: p.mesesQuedan, mensual: p.cuota, esteMes: p.metiste, faltaEsteMes: Math.min(p.falta, Math.max(0, falta - apartado)), sig: sigMes(c, p), faltaJuntar: Math.min(p.falta + (shiftPlan(c) ? (p.proy[addM(c.cur, 1)] || 0) : 0), Math.max(0, falta - apartado)), mio: mio, abonos: ab, pct: d.total ? abonado / d.total : 0 };
     c.cache[key] = r; return r;
   }
   function depositadoMes(c, id, key) {
@@ -342,10 +354,11 @@ var L = (function () {
   function infoApartado(c, cj) {
     var key = 'apa_' + cj.id; if (c.cache[key]) return c.cache[key];
     var contrib = {}, a = aportesCajita(c, cj, contrib), s = a.saldo, meta = +cj.meta || 0;
-    var desde = cj.planDesde || Object.keys(contrib).filter(function (k) { return Math.abs(contrib[k]) > EPS; }).sort()[0];
+    var f0 = Object.keys(contrib).filter(function (k) { return Math.abs(contrib[k]) > EPS; }).sort()[0];
+    var desde = cj.planDesde || addM(f0 || c.cur, shiftPlan(c));
     var p = planReal(c, meta, contrib, desde, cj.fecha ? cj.fecha.slice(0, 7) : null);
     var falta = Math.max(0, meta - s - a.usados);
-    var r = { saldo: s, meta: meta, falta: falta, plan: p, meses: p.mesesQuedan, mensual: p.cuota, esteMes: p.metiste, faltaEsteMes: cj.fecha ? Math.min(p.falta, falta) : falta, aportes: contrib, pct: meta ? Math.min(1, (s + a.usados) / meta) : 0 };
+    var r = { saldo: s, meta: meta, falta: falta, plan: p, meses: p.mesesQuedan, mensual: p.cuota, esteMes: p.metiste, faltaEsteMes: cj.fecha ? Math.min(p.falta, falta) : falta, sig: sigMes(c, p), faltaJuntar: cj.fecha ? Math.min(p.falta + (shiftPlan(c) ? (p.proy[addM(c.cur, 1)] || 0) : 0), falta) : falta, aportes: contrib, pct: meta ? Math.min(1, (s + a.usados) / meta) : 0 };
     c.cache[key] = r; return r;
   }
   // ---------- cajitas de pago: cuánto necesitan ----------
@@ -389,6 +402,11 @@ var L = (function () {
     return null;
   }
   // ---------- repartir ----------
+  function textoMeses(c, p, sg) {
+    var t = mesNombre(c.cur) + (p.falta > EPS ? ': faltan ' + money(p.falta) : (p.toca > EPS ? ' ✓' : ''));
+    if (sg) t += ' · ' + mesNombre(sg.key) + (sg.falta > EPS ? ': llevas ' + money(sg.cubierto) + ' de ' + money(sg.toca) : ' ✓');
+    return t;
+  }
   function repartir(c, monto, opts) {
     opts = opts || {}; var rest = Math.max(0, +monto || 0), out = [];
     function take(x) { var m = x.sugerir === false ? 0 : Math.max(0, Math.min(x.falta, rest)); rest -= m; x.mete = m; out.push(x); }
@@ -399,11 +417,11 @@ var L = (function () {
     }).filter(function (x) { return x.falta > EPS; }).sort(function (a, b) { return (a.fecha ? a.fecha.getTime() : 9e15) - (b.fecha ? b.fecha.getTime() : 9e15); }).forEach(take);
     // 2. deudas
     c.S.deudas.filter(function (d) { return !d.archivada; }).map(function (d) {
-      var i = infoDeuda(c, d); return { grupo: 'Deudas', deuda: d, cajita: i.cajita, nombre: 'Deuda ' + d.nombre, para: (d.fechaMeta ? 'Este mes tocan ' + money(i.plan.cuota) + ', llevas ' + money(i.plan.metiste) : 'Sin fecha') + (i.cajita ? ' · a ' + i.cajita.nombre : ' · abono directo'), fecha: d.fechaMeta ? parseD(d.fechaMeta) : null, falta: i.faltaEsteMes, meta: i.plan.cuota };
+      var i = infoDeuda(c, d); return { grupo: 'Deudas', deuda: d, cajita: i.cajita, nombre: 'Deuda ' + d.nombre, para: (d.fechaMeta ? textoMeses(c, i.plan, i.sig) : 'Sin fecha') + (i.cajita ? ' · a ' + i.cajita.nombre : ' · abono directo'), fecha: d.fechaMeta ? parseD(d.fechaMeta) : null, falta: i.faltaJuntar, meta: i.plan.cuotaBase };
     }).filter(function (x) { return x.falta > EPS; }).sort(function (a, b) { return (a.fecha ? a.fecha.getTime() : 9e15) - (b.fecha ? b.fecha.getTime() : 9e15); }).forEach(take);
     // 3. apartados con fecha
     c.S.cajitas.filter(function (x) { return !x.archivada && x.tipo === 'apartado' && x.fecha; }).sort(function (a, b) { return (a.prioridad || 99) - (b.prioridad || 99); }).map(function (cj) {
-      var i = infoApartado(c, cj); return { grupo: 'Apartados', cajita: cj, nombre: cj.nombre, para: 'Este mes tocan ' + money(i.plan.cuota) + ', llevas ' + money(i.plan.metiste) + ' · para el ' + fcorta(cj.fecha), falta: i.faltaEsteMes, meta: i.meta };
+      var i = infoApartado(c, cj); return { grupo: 'Apartados', cajita: cj, nombre: cj.nombre, para: textoMeses(c, i.plan, i.sig) + ' · meta el ' + fcorta(cj.fecha), falta: i.faltaJuntar, meta: i.meta };
     }).filter(function (x) { return x.falta > EPS; }).forEach(take);
     // 4. guardadito
     c.S.cajitas.filter(function (x) { return !x.archivada && x.tipo === 'libre' && !opts.sinGuardadito; }).forEach(function (cj) {
@@ -445,6 +463,70 @@ var L = (function () {
     c.S.abonos.forEach(function (a) { if (afterM(a) && a.origen === 'mio') sal += +a.monto; });
     return { saldo: v + ent - sal, entro: ent, salio: sal, desde: d0, inicial: v };
   }
+  // ---------- cobertura por mes: lo que toca pagar ese mes y lo que ya tienes para eso ----------
+  // Las tarjetas se cubren en orden de fecha con lo que hay en su cajita (lo de más pasa al siguiente pago).
+  function coberturaTarjeta(c, tid) {
+    var key = 'cobT_' + tid; if (c.cache[key]) return c.cache[key];
+    var cj = null; c.S.cajitas.forEach(function (x) { if (!x.archivada && x.tipo === 'tarjeta' && x.ref === tid) cj = x; });
+    var s = cj ? Math.max(0, saldo(c, cj.id).saldo) : 0, out = {};
+    estados(c, tid).forEach(function (e) {
+      var toca = Math.max(0, e.total - e.aFavor);
+      if (e.antes) { out[e.mes] = { toca: toca, cubierto: toca, pagado: toca, fecha: e.pago, e: e }; return; }
+      var pend = e.pendiente, cov = 0;
+      if (pend > EPS && (ymd(e.pago) >= c.hoy || e.vencido)) { cov = Math.min(pend, s); s -= cov; }
+      out[e.mes] = { toca: toca, cubierto: Math.min(toca, e.pagado + cov), pagado: e.pagado, enCajita: cov, fecha: e.pago, e: e };
+    });
+    var r = { meses: out, cajita: cj, sobra: s }; c.cache[key] = r; return r;
+  }
+  function coberturaFijo(c, f) {
+    var cj = null; c.S.cajitas.forEach(function (x) { if (!x.archivada && x.tipo === 'fijo' && x.ref === f.id) cj = x; });
+    var s = cj ? Math.max(0, saldo(c, cj.id).saldo) : 0, out = {}, first = true;
+    ocurrencias(c, f, addM(c.cur, 14)).forEach(function (o) {
+      if (ymd(o.sale) < c.hoy) { out[o.mes] = { toca: o.monto, cubierto: o.monto, paso: true, fecha: o.sale }; return; }
+      var need = o.monto;
+      if (first && cj) { var n = necesidad(c, cj); if (n && n.fecha && ymd(n.fecha) === ymd(o.sale)) need = n.meta; }
+      first = false;
+      var cov = Math.min(need, s); s -= cov;
+      out[o.mes] = { toca: o.monto, cubierto: o.monto - need + cov, fecha: o.sale, cajita: cj };
+    });
+    return out;
+  }
+  function cobertura(c, key) {
+    var k = c.S.config, pasado = mdiff(key, c.cur) > 0, futuro = mdiff(c.cur, key) > 0, items = [];
+    function add(grupo, nombre, toca, cubierto, extra) { if (toca < EPS && cubierto < EPS) return; var x = { grupo: grupo, nombre: nombre, toca: toca, cubierto: Math.min(toca, cubierto), falta: Math.max(0, toca - cubierto) }; for (var q in (extra || {})) x[q] = extra[q]; items.push(x); }
+    c.S.tarjetas.forEach(function (t) {
+      var cb = coberturaTarjeta(c, t.id), m = cb.meses[key]; if (!m) return;
+      add('Tarjetas', t.nombre, m.toca, m.cubierto, { fecha: m.fecha, nota: m.pagado >= m.toca - EPS && m.toca > EPS ? 'pagada' : (cb.cajita ? '' : 'la pagas directo'), ref: t.id });
+    });
+    c.S.fijos.forEach(function (f) {
+      if (c.tar[f.metodo]) return; // los fijos con tarjeta ya van dentro de la tarjeta
+      var m = coberturaFijo(c, f)[key]; if (!m) return;
+      add('Fijos', f.nombre, m.toca, m.cubierto, { fecha: m.fecha, nota: m.paso ? 'ya pasó' : (m.cajita ? '' : 'sin cajita') });
+    });
+    c.S.deudas.forEach(function (d) {
+      if (d.archivada || !d.fechaMeta) return; var i = infoDeuda(c, d), p = i.plan;
+      var h = pasado ? p.hist[key] : (key === c.cur ? { toca: p.toca, cubierto: p.cubierto } : { toca: (p.cubre[key] || 0) + (p.proy[key] || 0), cubierto: p.cubre[key] || 0 });
+      if (h) add('Deudas', 'Deuda ' + d.nombre, h.toca, h.cubierto, { id: d.id });
+    });
+    c.S.cajitas.forEach(function (cj) {
+      if (cj.archivada || cj.tipo !== 'apartado' || !cj.fecha) return; var i = infoApartado(c, cj), p = i.plan;
+      var h = pasado ? p.hist[key] : (key === c.cur ? { toca: p.toca, cubierto: p.cubierto } : { toca: (p.cubre[key] || 0) + (p.proy[key] || 0), cubierto: p.cubre[key] || 0 });
+      if (h) add('Apartados', cj.nombre, h.toca, h.cubierto, { id: cj.id });
+    });
+    c.S.programados.forEach(function (p) { if (p.fecha.slice(0, 7) === key) add('Programados', p.concepto, +p.monto, p.fecha < c.hoy ? +p.monto : 0, { fecha: parseD(p.fecha) }); });
+    // ingresos que te cayeron ese mes (por fecha)
+    var fija = fuenteFija(c), ent = { total: 0, fijo: 0, variable: 0, otros: 0, items: [] };
+    c.S.movimientos.forEach(function (m) {
+      if (m.tipo !== 'ingreso' || m.fecha.slice(0, 7) !== key || m.fecha > c.hoy) return;
+      ent.total += +m.monto; ent.items.push(m);
+      if (m.porCobrar) ent.otros += +m.monto; else if (m.categoria === fija) ent.fijo += +m.monto; else ent.variable += +m.monto;
+    });
+    ent.espVar = (+k.semanal || 0) * (+k.semanasMes || 4); ent.sueldo = +k.sueldo || 0;
+    ent.esperado = ent.sueldo + ent.espVar;
+    var gastoDeb = 0; c.S.movimientos.forEach(function (m) { if (m.tipo === 'gasto' && m.fecha.slice(0, 7) === key && m.fecha <= c.hoy && !c.tar[m.metodo] && !m.cajita && !esFijoDup(c, m)) gastoDeb += +m.monto; });
+    var tot = { toca: 0, cubierto: 0, falta: 0 }; items.forEach(function (x) { tot.toca += x.toca; tot.cubierto += x.cubierto; tot.falta += x.falta; });
+    return { key: key, pasado: pasado, futuro: futuro, actual: key === c.cur, items: items, total: tot, entro: ent, gastoDeb: gastoDeb };
+  }
   // ---------- así vas: lo que toca, lo que llevas y lo que falta (todo real) ----------
   function asiVas(c) {
     var pagos = [], deudas = [], apartados = [], guard = [];
@@ -456,13 +538,13 @@ var L = (function () {
         pagos.push({ cajita: cj, nombre: cj.tipo === 'tarjeta' ? c.tar[cj.ref].nombre : n.para, fecha: n.fecha, dias: n.dias, toca: n.meta, tienes: Math.min(s, n.meta), falta: n.falta, vencido: n.estado && n.estado.vencido, sig: sg });
       } else if (cj.tipo === 'apartado' && cj.fecha) {
         var i = infoApartado(c, cj); if (i.falta < EPS) return;
-        apartados.push({ cajita: cj, nombre: cj.nombre, toca: i.plan.cuota, metiste: i.plan.metiste, falta: i.faltaEsteMes, cubiertoHasta: i.plan.cubiertoHasta, llevas: i.saldo, meta: i.meta, fecha: cj.fecha });
+        apartados.push({ cajita: cj, sig: i.sig, nombre: cj.nombre, toca: i.plan.toca, metiste: i.plan.cubierto, falta: i.faltaEsteMes, cubiertoHasta: i.plan.cubiertoHasta, llevas: i.saldo, meta: i.meta, fecha: cj.fecha });
       } else if (cj.tipo === 'libre') { guard.push({ cajita: cj, saldo: saldo(c, cj.id).saldo, meta: +cj.meta || 0 }); }
     });
     pagos.sort(function (a, b) { return a.fecha - b.fecha; });
     c.S.deudas.forEach(function (d) {
       if (d.archivada) return; var i = infoDeuda(c, d); if (i.falta < EPS) return;
-      deudas.push({ deuda: d, nombre: d.nombre, toca: i.plan.cuota, metiste: i.plan.metiste, falta: i.faltaEsteMes, cubiertoHasta: i.plan.cubiertoHasta, debes: i.falta, apartado: i.apartado, fecha: d.fechaMeta, conPlan: !!d.fechaMeta });
+      deudas.push({ deuda: d, sig: i.sig, nombre: d.nombre, toca: i.plan.toca, metiste: i.plan.cubierto, falta: i.faltaEsteMes, cubiertoHasta: i.plan.cubiertoHasta, debes: i.falta, apartado: i.apartado, fecha: d.fechaMeta, conPlan: !!d.fechaMeta });
     });
     function sum(l, k) { return l.reduce(function (a, x) { return a + (x[k] || 0); }, 0); }
     return { pagos: pagos, deudas: deudas, apartados: apartados, guardadito: guard, faltaPagos: sum(pagos, 'falta'), faltaDeudas: sum(deudas, 'falta'), faltaApartados: sum(apartados, 'falta'),
@@ -638,8 +720,8 @@ var L = (function () {
   }
   return { EPS: EPS, pad: pad, mk: mk, parseD: parseD, ymd: ymd, mkey: mkey, addM: addM, mdiff: mdiff, days: days, fcorta: fcorta, flarga: flarga, mesNombre: mesNombre, money: money, MES: MES, MESL: MESL,
     ctx: ctx, metodoNombre: metodoNombre, cajita: cajita, grupoDe: grupoDe, ciclo: ciclo, ocurrencias: ocurrencias, cargos: cargos, estados: estados, proximoEstado: proximoEstado, usado: usado, diasSiComprasHoy: diasSiComprasHoy, aplicaMes: aplicaMes,
-    saldo: saldo, tasa: tasa, tasaEn: tasaEn, fac: fac, depositadoMes: depositadoMes, deuda: deuda, infoDeuda: infoDeuda, cajitaDeDeuda: cajitaDeDeuda, infoApartado: infoApartado, necesidad: necesidad, siguiente: siguiente, planReal: planReal, repartir: repartir,
-    esperado: esperado, debito: debito, asiVas: asiVas, ingresosMes: ingresosMes, fuenteFija: fuenteFija, infoPorCobrar: infoPorCobrar, porCobrarMes: porCobrarMes, mes: mes, mesJuntando: mesJuntando, meses: meses, promedioDiaADia: promedioDiaADia, simularDeuda: simularDeuda, planDeudaMes: planDeudaMes, esFijoDup: esFijoDup };
+    saldo: saldo, tasa: tasa, tasaEn: tasaEn, fac: fac, depositadoMes: depositadoMes, deuda: deuda, infoDeuda: infoDeuda, cajitaDeDeuda: cajitaDeDeuda, infoApartado: infoApartado, necesidad: necesidad, siguiente: siguiente, planReal: planReal, shiftPlan: shiftPlan, repartir: repartir,
+    esperado: esperado, debito: debito, asiVas: asiVas, cobertura: cobertura, coberturaTarjeta: coberturaTarjeta, ingresosMes: ingresosMes, fuenteFija: fuenteFija, infoPorCobrar: infoPorCobrar, porCobrarMes: porCobrarMes, mes: mes, mesJuntando: mesJuntando, meses: meses, promedioDiaADia: promedioDiaADia, simularDeuda: simularDeuda, planDeudaMes: planDeudaMes, esFijoDup: esFijoDup };
 })();
 if (typeof module !== 'undefined') module.exports = L;
 </script>
@@ -734,16 +816,16 @@ function asiVasHtml() {
   if (a.deudas.length) {
     h += '<section class="card list"><div class="li"><b>Deudas este mes</b><span class="small ' + (a.faltaDeudas > 0.5 ? 'orange-t' : 'ok-t') + '">' + (a.faltaDeudas > 0.5 ? 'Faltan ' + M(a.faltaDeudas) : 'Al corriente') + '</span></div>';
     a.deudas.forEach(function (d) {
-      h += '<a class="li col" href="#deuda/' + d.deuda.id + '"><div class="row"><div><b>' + esc(d.nombre) + '</b>' + (d.conPlan ? t3(d.toca, d.metiste) : '<span class="small muted">Sin fecha para terminar</span>') + '</div><div class="r"><span class="small muted">Debes ' + M(d.debes) + '</span><span class="small">' + (d.conPlan ? est(d.falta, d.cubiertoHasta ? 'Adelantada' : 'Listo') : '') + '</span></div></div>' +
-        (d.cubiertoHasta ? '<span class="small ok-t">Ya cubriste hasta ' + L.mesNombre(d.cubiertoHasta, true) + '.</span>' : '') + (d.apartado > 0.5 ? '<span class="small muted">Apartado en su cajita: ' + M(d.apartado) + '</span>' : '') + '</a>';
+      var empD = d.conPlan && d.toca < 0.5 && d.sig; h += '<a class="li col" href="#deuda/' + d.deuda.id + '"><div class="row"><div><b>' + esc(d.nombre) + '</b>' + (empD ? '<span class="small muted">Empieza en ' + L.mesNombre(d.sig.key, true) + '</span>' : (d.conPlan ? t3(d.toca, d.metiste) : '<span class="small muted">Sin fecha para terminar</span>')) + '</div><div class="r"><span class="small muted">Debes ' + M(d.debes) + '</span><span class="small">' + (d.conPlan && !empD ? est(d.falta, d.cubiertoHasta ? 'Adelantada' : 'Listo') : '') + '</span></div></div>' +
+        (d.sig ? '<span class="small ' + (d.sig.falta > 0.5 ? 'muted' : 'ok-t') + '">' + cap(L.mesNombre(d.sig.key, true)) + ': ' + (d.sig.falta > 0.5 ? 'llevas ' + M(d.sig.cubierto) + ' de ' + M(d.sig.toca) : 'ya cubierto ✓') + '</span>' : '') + (d.apartado > 0.5 ? '<span class="small muted">Apartado en su cajita: ' + M(d.apartado) + '</span>' : '') + '</a>';
     });
     h += '</section>';
   }
   if (a.apartados.length) {
     h += '<section class="card list"><div class="li"><b>Apartados este mes</b><span class="small ' + (a.faltaApartados > 0.5 ? 'orange-t' : 'ok-t') + '">' + (a.faltaApartados > 0.5 ? 'Faltan ' + M(a.faltaApartados) : 'Al corriente') + '</span></div>';
     a.apartados.forEach(function (x) {
-      h += '<a class="li col" href="#apartados"><div class="row"><div><b>' + esc(x.nombre) + '</b>' + t3(x.toca, x.metiste) + '</div><div class="r"><span class="small muted">' + M(x.llevas) + ' de ' + M(x.meta) + '</span><span class="small">' + est(x.falta, x.cubiertoHasta ? 'Adelantado' : 'Listo') + '</span></div></div>' +
-        (x.cubiertoHasta ? '<span class="small ok-t">Ya cubriste hasta ' + L.mesNombre(x.cubiertoHasta, true) + '.</span>' : '') + '</a>';
+      var emp = x.toca < 0.5 && x.sig; h += '<a class="li col" href="#apartados"><div class="row"><div><b>' + esc(x.nombre) + '</b>' + (emp ? '<span class="small muted">Empieza en ' + L.mesNombre(x.sig.key, true) + '</span>' : t3(x.toca, x.metiste)) + '</div><div class="r"><span class="small muted">' + M(x.llevas) + ' de ' + M(x.meta) + '</span><span class="small">' + (emp ? '' : est(x.falta, x.cubiertoHasta ? 'Adelantado' : 'Listo')) + '</span></div></div>' +
+        (x.sig ? '<span class="small ' + (x.sig.falta > 0.5 ? 'muted' : 'ok-t') + '">' + cap(L.mesNombre(x.sig.key, true)) + ': ' + (x.sig.falta > 0.5 ? 'llevas ' + M(x.sig.cubierto) + ' de ' + M(x.sig.toca) : 'ya cubierto ✓') + '</span>' : '') + '</a>';
     });
     h += '</section>';
   }
@@ -914,53 +996,49 @@ function guardarReparto() {
 // ================= MES A MES =================
 var COL = { fijos: '#1F3864', gastos: '#9AA3B0', deudas: '#B45309', apartados: '#2F7D9A', prog: '#7A5AA6', sobra: '#BFE0CB' };
 function vMeses() {
-  var desde = S.config.inicioHistorial || C.cur, n = L.mdiff(desde, C.cur) + 13, ms = L.meses(C, desde, n);
-  if (ui.mesSel == null) ui.mesSel = L.mesJuntando(C);
-  var max = 1; ms.forEach(function (m) { max = Math.max(max, m.ingreso, m.sale); });
-  var fut = ms.filter(function (m) { return !m.real && L.mdiff(C.cur, m.key) >= 0 && L.mdiff(C.cur, m.key) < 7; });
-  var neg = fut.filter(function (m) { return m.sobra < -L.EPS; });
-  var heavy = fut.slice().sort(function (a, b) { return b.comprometido - a.comprometido; })[0];
+  var desde = S.config.inicioHistorial || L.addM(C.cur, -2); if (L.mdiff(desde, C.cur) > 12) desde = L.addM(C.cur, -12);
+  var keys = []; for (var k0 = desde; L.mdiff(k0, L.addM(C.cur, 9)) >= 0; k0 = L.addM(k0, 1)) keys.push(k0);
+  if (ui.mesSel == null || keys.indexOf(ui.mesSel) < 0) ui.mesSel = C.cur;
+  var cs = keys.map(function (k) { return L.cobertura(C, k); }), max = 1, sh = L.shiftPlan(C);
+  cs.forEach(function (x) { max = Math.max(max, x.total.toca); });
   var html = head('Mes a mes') + '<div class="scroll">';
-  if (neg.length) html += '<div class="note bad"><span><b>No te alcanza en ' + neg.map(function (m) { return L.mesNombre(m.key, true); }).join(', ') + '.</b> Mueve la fecha de alguna deuda o apartado, o baja gastos.</span></div>';
-  else if (heavy) html += '<div class="note warn"><span><b>' + cap(L.mesNombre(heavy.key, true)) + ' es tu mes más cargado:</b> ' + M(heavy.comprometido) + ' ya comprometidos.</span></div>';
+  // proyección: ¿te alcanza?
+  var ojo = cs.filter(function (x) { if (!x.futuro || L.mdiff(C.cur, x.key) > 6) return false; var base = L.cobertura(C, L.addM(x.key, -sh)).entro; var esp = L.mdiff(C.cur, L.addM(x.key, -sh)) > 0 ? base.esperado : Math.max(base.total, 0) + (L.addM(x.key, -sh) === C.cur ? Math.max(0, base.sueldo - base.fijo) : 0); return x.total.falta > esp + 1; });
+  if (ojo.length) html += '<div class="note warn"><span><b>Ojo con ' + ojo.map(function (x) { return L.mesNombre(x.key, true); }).join(', ') + ':</b> lo que falta cubrir es más de lo que esperas que te entre para eso (proyección con tu sueldo, sin contar lo variable).</span></div>';
   html += '<section class="card chart"><div class="bars" id="bars">';
-  ms.forEach(function (m) {
-    var h = function (v) { return Math.max(0, v / max * 180).toFixed(1); };
-    var sel = m.key === ui.mesSel;
-    html += '<button type="button" class="bcol' + (sel ? ' sel' : '') + (m.pasado ? ' past' : '') + '" data-act="mesSel" data-v="' + m.key + '" aria-label="' + L.mesNombre(m.key, true) + ': ' + (m.sobra >= 0 ? 'te sobran ' : 'te faltan ') + M(Math.abs(m.sobra)) + '">' +
-      '<div class="stack">' + (m.sobra > 0 ? '<i style="height:' + h(m.sobra) + 'px;background:' + COL.sobra + '"></i>' : '') +
-      '<i style="height:' + h(m.tProg) + 'px;background:' + COL.prog + '"></i><i style="height:' + h(m.tApartados) + 'px;background:' + COL.apartados + '"></i><i style="height:' + h(m.tDeudas) + 'px;background:' + COL.deudas + '"></i><i style="height:' + h(m.tGastos) + 'px;background:' + COL.gastos + '"></i><i style="height:' + h(m.tFijos) + 'px;background:' + COL.fijos + '"></i></div>' +
-      '<span class="bl">' + L.MES[+m.key.split('-')[1] - 1] + '</span><span class="by">' + (m.sobra < -L.EPS ? '<em class="red-t">−</em>' : m.key.slice(2, 4)) + '</span></button>';
+  cs.forEach(function (x) {
+    var hh = function (v) { return Math.max(0, v / max * 170).toFixed(1); }, sel = x.key === ui.mesSel;
+    html += '<button type="button" class="bcol' + (sel ? ' sel' : '') + (x.pasado ? ' past' : '') + '" data-act="mesSel" data-v="' + x.key + '" aria-label="' + L.mesNombre(x.key, true) + ': toca ' + M(x.total.toca) + ', cubierto ' + M(x.total.cubierto) + '"><div class="stack">' +
+      '<i style="height:' + hh(x.total.falta) + 'px;background:#F2C48D"></i><i style="height:' + hh(x.total.cubierto) + 'px;background:#4CA27A"></i></div>' +
+      '<span class="bl">' + L.MES[+x.key.split('-')[1] - 1] + '</span><span class="by">' + (x.actual ? '<em>hoy</em>' : x.key.slice(2, 4)) + '</span></button>';
   });
-  html += '</div><div class="legend">' + [['Fijos', 'fijos'], ['Gastos y MSI', 'gastos'], ['Deudas', 'deudas'], ['Apartados', 'apartados'], ['Programados', 'prog'], ['Te sobra', 'sobra']].map(function (x) { return '<span><i style="background:' + COL[x[1]] + '"></i>' + x[0] + '</span>'; }).join('') + '</div></section>';
-  var m = L.mes(C, ui.mesSel);
-  html += '<section class="card detail"><div class="row"><h2>' + cap(L.mesNombre(m.key, true)) + '</h2><span class="small muted">' + (m.real ? (L.mdiff(C.cur, m.imes) === 0 ? 'Juntando ahora · dinero real' : 'Ya pasó · dinero real') : 'Proyección · aún no es dinero real') + '</span></div>';
-  if (m.flujo) {
-    var fl = m.flujo;
-    html += line('Te entró', fl.entro, 'big ok-t') + '<div class="sub small muted">' + (S.config.ingresoPagaMesSiguiente ? 'Lo que te entró en ' + L.mesNombre(m.imes, true) + ' (es para ' + L.mesNombre(m.key, true) + '). ' : '') + (m.sueldoPendiente > L.EPS ? 'Aún no registras tu sueldo. ' : '') + '</div>';
-    if (fl.regreso > L.EPS) html += '<div class="ln"><span>Te regresaron (gastos compartidos)</span><b>+' + M(fl.regreso) + '</b></div>';
-    html += '<div class="ln hd"><span>A dónde se fue (lo que registraste)</span><span></span></div>';
-    [['A cajitas de tarjetas y fijos', fl.aPagos], ['Pagos de tarjeta directo del débito', fl.directo]].forEach(function (x) { if (Math.abs(x[1]) > L.EPS) html += '<div class="ln sub"><span>' + x[0] + '</span><span>−' + M(x[1]) + '</span></div>'; });
-    if (Math.abs(fl.deudas) > L.EPS) html += grp('Deudas', fl.deudas, m.deudas);
-    if (Math.abs(fl.apartados) > L.EPS) html += grp('Apartados', fl.apartados, m.apartados);
-    [['Guardadito (afuera)', fl.guardadito], ['Ahorro personal', fl.ahorro], ['Gastos con débito', fl.gastoDeb]].forEach(function (x) { if (Math.abs(x[1]) > L.EPS) html += '<div class="ln sub"><span>' + x[0] + '</span><span>−' + M(x[1]) + '</span></div>'; });
-    html += '<div class="total"><span>' + (fl.queda >= -0.005 ? 'Sigue en tu débito, sin repartir' : 'Usaste de más (de lo que ya tenías)') + '</span><b class="' + (fl.queda >= -0.005 ? 'ok-t' : 'red-t') + '">' + M(Math.abs(fl.queda)) + '</b></div>' + faltasHtml(m);
-    html += '<details class="pad"><summary class="small"><b>Lo que toca pagar en ' + L.mesNombre(m.key, true) + '</b> (sale de tus cajitas): ' + M(m.tFijos + m.tGastos + m.tProg) + '</summary>' + grp('Fijos', m.tFijos, m.fijos.map(function (x) { return [x[0] + ' · ' + x[2], x[1]]; })) +
-      grp('Tarjetas y gastos' + (m.tMsi > L.EPS ? ' (incluye MSI)' : ''), m.tGastos, [['Hormiga', m.hormiga], ['Variables', m.variable]].filter(function (x) { return Math.abs(x[1]) > L.EPS; }).concat(m.msi.map(function (x) { return ['· ' + x[0], x[1]]; }))) + (m.tProg > L.EPS ? grp('Programados', m.tProg, m.programados) : '') + '</details></section>';
-  } else {
-  html += line(m.ingresoReal ? 'Te entró (real)' : 'Ingreso que calculo', m.ingreso, 'big ok-t') + '<div class="sub small muted">' + (S.config.ingresoPagaMesSiguiente ? 'Lo que te entraría en ' + L.mesNombre(m.imes, true) + '. ' : '') + 'Proyección con tu sueldo; lo variable no lo doy por hecho.</div>';
-  html += grp('Fijos', m.tFijos, m.fijos.map(function (x) { return [x[0] + ' · ' + x[2], x[1]]; }));
-  var gi = [['Hormiga', m.hormiga], ['Variables', m.variable]].filter(function (x) { return x[1] > L.EPS; });
-  if (m.estimado) gi.push(['Estimado del día a día (tu promedio)', m.estimadoExtra]);
-  html += grp('Gastos' + (m.tMsi > L.EPS ? ' (incluye MSI)' : ''), m.tGastos, gi.concat(m.msi.map(function (x) { return ['· ' + x[0], x[1]]; })));
-  if (m.tProg > L.EPS) html += grp('Programados', m.tProg, m.programados);
-  if (Math.abs(m.tDeudas) > L.EPS) html += grp(m.real ? 'Deudas (lo que metiste)' : 'Deudas (plan)', m.tDeudas, m.deudas);
-  if (Math.abs(m.tApartados) > L.EPS) html += grp(m.real ? 'Apartados (lo que metiste)' : 'Apartados (plan)', m.tApartados, m.apartados);
-  if (m.ahorro > L.EPS) html += grp('Ahorro personal', m.ahorro, []);
-  html += '<div class="total"><span>' + (m.sobra >= 0 ? (m.real ? 'Te queda' : 'Te sobraría') : (m.real ? 'Te falta' : 'Te faltaría')) + '</span><b class="' + (m.sobra >= 0 ? 'ok-t' : 'red-t') + '">' + M(Math.abs(m.sobra)) + '</b></div>' + faltasHtml(m) + '</section>';
+  html += '</div><div class="legend"><span><i style="background:#4CA27A"></i>Ya cubierto</span><span><i style="background:#F2C48D"></i>Falta</span></div><p class="small muted">Cada barra es lo que toca pagar ese mes. Lo verde es lo que ya tienes para eso, sin importar cuándo lo metiste.</p></section>';
+  var x = L.cobertura(C, ui.mesSel), e = x.entro, nxt = L.addM(x.key, sh);
+  html += '<section class="card detail"><div class="row"><h2>' + cap(L.mesNombre(x.key, true)) + '</h2><span class="small muted">' + (x.pasado ? 'Ya pasó' : (x.actual ? 'Este mes' : 'Lo que viene')) + '</span></div>';
+  // 1. lo que te entró (por fecha)
+  if (!x.futuro) {
+    html += line('Te entró en ' + L.MESL[+x.key.split('-')[1] - 1], e.total, 'big ok-t');
+    if (e.fijo > L.EPS || x.actual) html += '<div class="ln sub"><span>' + esc(L.fuenteFija(C)) + '</span><span>' + (e.fijo > L.EPS ? M(e.fijo) : '<span class="muted">aún no llega</span>') + '</span></div>';
+    if (e.espVar > L.EPS || e.variable > L.EPS) html += '<div class="ln sub"><span>Lo variable' + (e.espVar > L.EPS ? '<br><span class="small muted">esperabas ~' + M(e.espVar) + (x.actual ? ' en el mes' : '') + '</span>' : '') + '</span><span>' + M(e.variable) + '</span></div>';
+    if (e.otros > L.EPS) html += '<div class="ln sub"><span>Te pagaron (te debían)</span><span>' + M(e.otros) + '</span></div>';
+    if (x.gastoDeb > L.EPS) html += '<div class="ln sub"><span>Gastaste con débito ese mes</span><span>−' + M(x.gastoDeb) + '</span></div>';
+  } else html += line('Esperas que te entre', e.esperado, 'big muted') + '<div class="sub small muted">Proyección: tu sueldo' + (e.espVar > L.EPS ? ' + ~' + M(e.espVar) + ' de lo variable' : '') + '. Aún no es dinero real.</div>';
+  if (sh && !x.pasado) html += '<p class="small muted">Lo que te entre en ' + L.mesNombre(x.key, true) + ' normalmente es para los pagos de ' + L.mesNombre(nxt, true) + '. Pero cuenta para lo que tú decidas: depende de la cajita donde lo metas.</p>';
+  // 2. pagos del mes
+  html += '<h2 class="grp">Pagos de ' + L.mesNombre(x.key, true) + '</h2>';
+  if (!x.items.length) html += '<p class="small muted">No hay pagos registrados para este mes.</p>';
+  else {
+    html += '<div class="t4 hd"><span></span><span>Toca</span><span>' + (x.pasado ? 'Cubierto' : 'Ya tienes') + '</span><span>Falta</span></div>';
+    var g0 = null;
+    x.items.forEach(function (it) {
+      if (it.grupo !== g0) { g0 = it.grupo; html += '<div class="t4 grph"><span>' + g0 + '</span><span></span><span></span><span></span></div>'; }
+      html += '<div class="t4"><span>' + esc(it.nombre) + (it.fecha ? ' <span class="small muted">' + L.fcorta(it.fecha) + '</span>' : '') + (it.nota ? '<br><span class="small muted">' + esc(it.nota) + '</span>' : '') + '</span><span>' + M(it.toca) + '</span><span>' + M(it.cubierto) + '</span><span>' + (it.falta > 0.5 ? '<b class="orange-t">' + M(it.falta) + '</b>' : '<b class="ok-t">✓</b>') + '</span></div>';
+    });
+    html += '<div class="t4 tot"><span><b>Total</b></span><span><b>' + M(x.total.toca) + '</b></span><span><b>' + M(x.total.cubierto) + '</b></span><span><b>' + (x.total.falta > 0.5 ? M(x.total.falta) : '✓') + '</b></span></div>';
+    if (x.total.falta > 0.5 && !x.pasado) html += '<p class="small muted">Lo que falta lo cubres metiendo a la cajita de cada cosa (Repartir). La app sabe sola para qué mes es cada peso.</p>';
+    if (x.futuro && x.items.some(function (it) { return it.grupo === 'Tarjetas'; })) html += '<p class="small muted">Las tarjetas de meses que vienen solo incluyen lo que ya conoces (MSI, fijos y compras que ya entraron a ese corte).</p>';
   }
-  var tars = Object.keys(m.tarjetas);
-  if (tars.length) { html += '<section class="card"><h2>Compras por tarjeta ese mes</h2>' + tars.map(function (t) { return line(C.tar[t].nombre, m.tarjetas[t]); }).join('') + '</section>'; }
+  html += '</section>';
   return html + '</div>';
 }
 function faltasHtml(m) {
@@ -1035,14 +1113,13 @@ function tasaFields(k, L2, label, v) {
     '<div class="grid2">' + field('Hasta (opcional)', '<input type="date" name="tasa' + L2 + 'Hasta" value="' + esc(k['tasa' + L2 + 'Hasta'] || '') + '">') + field('Después (%)', '<input name="tasa' + L2 + 'Despues" inputmode="decimal" value="' + (k['tasa' + L2 + 'Despues'] != null ? +(k['tasa' + L2 + 'Despues'] * 100).toFixed(2) : '') + '">') + '</div></div>';
 }
 function planHtml(p, fecha, verbo) {
-  var h = '<div class="planbox"><div class="t4 hd"><span>' + cap(L.mesNombre(C.cur, true)) + '</span><span>Toca</span><span>Llevas</span><span>Falta</span></div>' +
-    '<div class="t4"><span>Este mes</span><span>' + M(p.cuota) + '</span><span>' + M(p.metiste) + '</span><span>' + (p.falta > 0.5 ? '<b class="orange-t">' + M(p.falta) + '</b>' : '<b class="ok-t">✓</b>') + '</span></div>';
+  var h = '<div class="planbox"><div class="t4 hd"><span>' + cap(L.mesNombre(C.cur, true)) + '</span><span>Toca</span><span>Ya tienes</span><span>Falta</span></div>' +
+    '<div class="t4"><span>Este mes</span><span>' + M(p.toca) + '</span><span>' + M(p.cubierto) + '</span><span>' + (p.falta > 0.5 ? '<b class="orange-t">' + M(p.falta) + '</b>' : '<b class="ok-t">✓</b>') + '</span></div>';
   h += '<p class="small">Para ' + verbo + ' en <b>' + L.mesNombre(fecha.slice(0, 7), true) + '</b>: la cuota es de <b>' + M(p.cuotaBase) + '</b> al mes y te quedan ' + M(p.restante) + ' en ' + Math.max(0, p.mesesQuedan - 1) + ' mes' + (p.mesesQuedan - 1 === 1 ? '' : 'es') + ' después de este.</p>';
   if (p.cubiertoHasta) h += '<p class="small ok-t">Metiste de más: ya cubriste hasta ' + L.mesNombre(p.cubiertoHasta, true) + '.</p>';
-  else if (p.cuota < p.cuotaBase - 0.5 && p.cuota > 0.5) h += '<p class="small ok-t">Como adelantaste, este mes solo tocan ' + M(p.cuota) + '.</p>';
   if (p.falta > 0.5) h += '<p class="small muted">Si no completas los ' + M(p.falta) + ', se reparten solos entre los meses que quedan (la fecha no cambia).</p>';
-  var ks = Object.keys(p.proy).sort();
-  if (ks.length) h += '<details><summary class="small">Ver los meses que siguen</summary>' + ks.map(function (k2) { return '<div class="ln sub"><span>' + cap(L.mesNombre(k2, true)) + '</span><span>' + M(p.proy[k2]) + '</span></div>'; }).join('') + '</details>';
+  var ks = Object.keys(p.cubre).concat(Object.keys(p.proy)).filter(function (k2, i, a) { return a.indexOf(k2) === i; }).sort();
+  if (ks.length) h += '<details><summary class="small">Ver los meses que siguen</summary>' + ks.map(function (k2) { var cb = p.cubre[k2] || 0, pr = p.proy[k2] || 0; return '<div class="t4 sub"><span>' + cap(L.mesNombre(k2, true)) + '</span><span>' + M(cb + pr) + '</span><span>' + M(cb) + '</span><span>' + (pr > 0.5 ? M(pr) : '✓') + '</span></div>'; }).join('') + '</details>';
   return h + '</div>';
 }
 function vDeuda(id) {
